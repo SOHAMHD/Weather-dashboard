@@ -1,0 +1,230 @@
+<!-- Save as personal-finance-tracker.html -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Personal Finance Tracker</title>
+  <style>
+    :root{--bg:#fbfdff;--card:#fff;--accent:#059669;--muted:#6b7280}
+    *{box-sizing:border-box;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial}
+    body{margin:0;background:linear-gradient(180deg,#f1fdf6, var(--bg));min-height:100vh;display:flex;align-items:flex-start;justify-content:center;padding:28px;}
+    .wrap{width:100%;max-width:980px}
+    h1{margin:0 0 12px 0;font-size:20px}
+    .card{background:var(--card);padding:16px;border-radius:12px;box-shadow:0 6px 18px rgba(18,38,63,0.06);margin-bottom:14px}
+    form{display:grid;grid-template-columns:1fr 120px 120px auto;gap:10px}
+    input,select{padding:10px;border-radius:8px;border:1px solid #e6e9ef}
+    .btn{background:var(--accent);color:#fff;padding:10px;border-radius:8px;border:0;cursor:pointer}
+    .summary{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:12px}
+    .stat{background:#f8fafc;padding:12px;border-radius:8px;min-width:140px}
+    .transactions{margin-top:12px}
+    table{width:100%;border-collapse:collapse}
+    th,td{padding:8px;text-align:left;border-bottom:1px solid #eef2f6}
+    .small{font-size:13px;color:var(--muted)}
+    .controls{display:flex;gap:8px;flex-wrap:wrap}
+    .grid{display:grid;grid-template-columns:1fr 320px;gap:12px}
+    @media (max-width:800px){.grid{grid-template-columns:1fr}}
+    canvas{max-width:100%}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Personal Finance Tracker</h1>
+
+    <div class="card">
+      <form id="txnForm">
+        <input id="desc" placeholder="Description (e.g., Coffee, Salary)" required />
+        <select id="type">
+          <option value="expense">Expense</option>
+          <option value="income">Income</option>
+        </select>
+        <input id="amt" placeholder="Amount" type="number" step="0.01" required />
+        <input id="category" placeholder="Category (e.g., Food, Salary)" />
+        <input id="date" type="date" />
+        <button class="btn" type="submit">Add</button>
+      </form>
+
+      <div class="summary">
+        <div class="stat"><div class="small">Balance</div><div id="balance" style="font-weight:700;font-size:18px">₹0.00</div></div>
+        <div class="stat"><div class="small">Total Income</div><div id="income" style="font-weight:700">₹0.00</div></div>
+        <div class="stat"><div class="small">Total Expense</div><div id="expense" style="font-weight:700">₹0.00</div></div>
+        <div class="controls" style="margin-left:auto">
+          <button id="exportBtn" class="btn" style="background:#2563eb">Export CSV</button>
+          <button id="clearBtn" class="btn" style="background:#ef4444">Clear All</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card transactions">
+        <h3 style="margin-top:0">Transactions</h3>
+        <table id="txTable">
+          <thead><tr><th>Description</th><th>Category</th><th>Type</th><th>Amount</th><th>Date</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0">Expense Breakdown</h3>
+        <canvas id="pie" width="320" height="320"></canvas>
+        <div class="small" style="margin-top:8px">Tip: Add categories to see breakdown.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Simple personal finance tracker using localStorage
+    const KEY = 'pf_tracker_txns_v1';
+    const form = document.getElementById('txnForm');
+    const tbody = document.querySelector('#txTable tbody');
+    const balanceEl = document.getElementById('balance');
+    const incomeEl = document.getElementById('income');
+    const expenseEl = document.getElementById('expense');
+    const pieCanvas = document.getElementById('pie');
+    const exportBtn = document.getElementById('exportBtn');
+    const clearBtn = document.getElementById('clearBtn');
+
+    let txns = load();
+
+    function load() {
+      try {
+        return JSON.parse(localStorage.getItem(KEY) || '[]');
+      } catch(e){ return [] }
+    }
+
+    function save() { localStorage.setItem(KEY, JSON.stringify(txns)); }
+
+    function addTxn(t) { txns.unshift(t); save(); render(); }
+
+    function removeTxn(id) {
+      txns = txns.filter(t => t.id !== id);
+      save();
+      render();
+    }
+
+    function render() {
+      tbody.innerHTML = '';
+      txns.forEach(t => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${escapeHtml(t.desc)}</td>
+          <td>${escapeHtml(t.category || '--')}</td>
+          <td>${t.type}</td>
+          <td>${formatMoney(t.amount)}</td>
+          <td>${t.date || '--'}</td>
+          <td><button data-id="${t.id}" style="background:transparent;border:0;color:#ef4444;cursor:pointer">Delete</button></td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      // totals
+      const totalIncome = txns.filter(t=>t.type==='income').reduce((s,v)=>s+Number(v.amount),0);
+      const totalExpense = txns.filter(t=>t.type==='expense').reduce((s,v)=>s+Number(v.amount),0);
+      const balance = totalIncome - totalExpense;
+      incomeEl.textContent = formatMoney(totalIncome);
+      expenseEl.textContent = formatMoney(totalExpense);
+      balanceEl.textContent = formatMoney(balance);
+
+      // pie chart for expense by category
+      drawPieChart(pieCanvas, getExpenseByCategory());
+    }
+
+    function getExpenseByCategory(){
+      const map = {};
+      txns.filter(t=>t.type==='expense').forEach(t=>{
+        const k = t.category && t.category.trim() ? t.category.trim() : 'Uncategorized';
+        map[k] = (map[k] || 0) + Number(t.amount);
+      });
+      return Object.entries(map).map(([k,v])=>({label:k,value:v}));
+    }
+
+    // pie chart (vanilla canvas)
+    function drawPieChart(canvas, data){
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0,0,w,h);
+      const total = data.reduce((s,d)=>s+d.value,0);
+      if (!total) {
+        ctx.fillStyle = '#f3f4f6';
+        ctx.fillRect(0,0,w,h);
+        ctx.fillStyle = '#6b7280';
+        ctx.font = '14px Inter, sans-serif';
+        ctx.fillText('No expense data', 20, 30);
+        return;
+      }
+
+      // generate deterministic colors
+      function colorFor(i){ // simple HSL palette
+        const hue = (i * 57) % 360;
+        return `hsl(${hue} 70% 50%)`;
+      }
+
+      let start = -Math.PI/2;
+      data.forEach((d,i)=>{
+        const angle = (d.value/total) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(w/2,h/2);
+        ctx.arc(w/2,h/2,Math.min(w,h)/2 - 10, start, start + angle);
+        ctx.closePath();
+        ctx.fillStyle = colorFor(i);
+        ctx.fill();
+        start += angle;
+      });
+
+      // legend
+      let y = 12;
+      ctx.font = '12px Inter, sans-serif';
+      data.forEach((d,i)=>{
+        ctx.fillStyle = colorFor(i);
+        ctx.fillRect(8, y-10, 10, 10);
+        ctx.fillStyle = '#111827';
+        ctx.fillText(`${d.label} — ${formatMoney(d.value)} (${Math.round((d.value/total)*100)}%)`, 26, y);
+        y += 18;
+      });
+    }
+
+    // helpers
+    function formatMoney(n){ return '₹' + Number(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}); }
+    function escapeHtml(s){ return String(s||'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'); }
+
+    form.addEventListener('submit', e=>{
+      e.preventDefault();
+      const desc = document.getElementById('desc').value.trim();
+      const type = document.getElementById('type').value;
+      const amt = Number(document.getElementById('amt').value);
+      const category = document.getElementById('category').value.trim();
+      const date = document.getElementById('date').value || new Date().toISOString().slice(0,10);
+      if (!desc || !amt || isNaN(amt)) return alert('Please enter valid description and amount.');
+      addTxn({ id: Date.now().toString(36), desc, type, amount: Math.abs(amt), category, date });
+      form.reset();
+    });
+
+    tbody.addEventListener('click', e=>{
+      if (e.target.matches('button[data-id]')) {
+        const id = e.target.dataset.id;
+        if (confirm('Delete this transaction?')) removeTxn(id);
+      }
+    });
+
+    exportBtn.addEventListener('click', ()=>{
+      if (!txns.length) return alert('No transactions to export.');
+      const rows = [['description','category','type','amount','date'], ...txns.map(t=>[t.desc,t.category,t.type,t.amount,t.date])];
+      const csv = rows.map(r=>r.map(cell=>`"${String(cell||'').replaceAll('"','""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], {type:'text/csv'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'transactions.csv'; document.body.appendChild(a); a.click();
+      a.remove(); URL.revokeObjectURL(url);
+    });
+
+    clearBtn.addEventListener('click', ()=>{
+      if (!confirm('Clear all stored transactions? This cannot be undone.')) return;
+      txns = []; save(); render();
+    });
+
+    // initial render
+    render();
+  </script>
+</body>
+</html>
+
